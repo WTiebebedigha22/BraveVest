@@ -1,6 +1,10 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001/api';
+const DEVELOPMENT_API = 'http://localhost:3001/api';
+const PRODUCTION_API = 'https://api.bravevest.com/api';
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? PRODUCTION_API : DEVELOPMENT_API);
 
 export const connectionState = {
   online: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -20,22 +24,37 @@ export const api = axios.create({
   timeout: 20000,
 });
 
-export const tokens = {
-  get access() { return localStorage.getItem('bv_access'); },
-  get refresh() { return localStorage.getItem('bv_refresh'); },
-  set({ accessToken, refreshToken }) {
-    if (accessToken) localStorage.setItem('bv_access', accessToken);
-    if (refreshToken) localStorage.setItem('bv_refresh', refreshToken);
+const storage = {
+  get(key) {
+    try { return typeof window === 'undefined' ? null : window.localStorage.getItem(key); }
+    catch { return null; }
   },
-  clear() { localStorage.removeItem('bv_access'); localStorage.removeItem('bv_refresh'); },
+  set(key, value) {
+    try { if (typeof window !== 'undefined') window.localStorage.setItem(key, value); }
+    catch { /* Storage can be unavailable in private or restricted contexts. */ }
+  },
+  remove(key) {
+    try { if (typeof window !== 'undefined') window.localStorage.removeItem(key); }
+    catch { /* Storage can be unavailable in private or restricted contexts. */ }
+  },
+};
+
+export const tokens = {
+  get access() { return storage.get('bv_access'); },
+  get refresh() { return storage.get('bv_refresh'); },
+  set({ accessToken, refreshToken }) {
+    if (accessToken) storage.set('bv_access', accessToken);
+    if (refreshToken) storage.set('bv_refresh', refreshToken);
+  },
+  clear() { storage.remove('bv_access'); storage.remove('bv_refresh'); },
 };
 
 const RETRYABLE = [408, 425, 429, 500, 502, 503, 504];
 const MAX_RETRIES = 2;
 
 api.interceptors.request.use((config) => {
-  const t = tokens.access;
-  if (t) config.headers.Authorization = 'Bearer ' + t;
+  const token = tokens.access;
+  if (token) config.headers.Authorization = 'Bearer ' + token;
   if (!connectionState.online && config.method !== 'get') {
     return Promise.reject(Object.assign(new Error('You are offline'), { isOffline: true }));
   }
@@ -45,29 +64,30 @@ api.interceptors.request.use((config) => {
 let refreshing = null;
 
 api.interceptors.response.use(
-  (r) => r,
+  (response) => response,
   async (error) => {
     const original = error.config;
-
     const isCancelled = error.code === 'ERR_CANCELED' || original?.signal?.aborted;
     const isRetryable =
       !original?.skipRetry &&
       !isCancelled &&
       !error.isOffline &&
       (!error.response || RETRYABLE.includes(error.response.status));
+
     if (isRetryable && original && (original._retryCount || 0) < MAX_RETRIES) {
       original._retryCount = (original._retryCount || 0) + 1;
-      await new Promise((res) => setTimeout(res, 400 * Math.pow(3, original._retryCount - 1)));
+      await new Promise((resolve) => setTimeout(resolve, 400 * Math.pow(3, original._retryCount - 1)));
+      if (original.signal?.aborted) return Promise.reject(error);
       return api(original);
     }
 
     const isAuth = original?.url?.includes('/auth/');
-    if (error.response?.status === 401 && !original._retry && !isAuth && tokens.refresh) {
+    if (error.response?.status === 401 && !original?._retry && !isAuth && tokens.refresh) {
       original._retry = true;
       try {
         if (!refreshing) {
           refreshing = axios.post(API_BASE + '/auth/refresh', { refreshToken: tokens.refresh }, { timeout: 15000 })
-            .then((res) => { tokens.set(res.data.data); return res.data.data.accessToken; })
+            .then((response) => { tokens.set(response.data.data); return response.data.data.accessToken; })
             .finally(() => { refreshing = null; });
         }
         const newAccess = await refreshing;
@@ -75,7 +95,7 @@ api.interceptors.response.use(
         return api(original);
       } catch {
         tokens.clear();
-        window.location.href = '/#/login';
+        if (typeof window !== 'undefined') window.location.href = '/#/login';
         return Promise.reject(error);
       }
     }

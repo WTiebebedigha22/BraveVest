@@ -12,6 +12,9 @@ const { success } = require('./utils/apiResponse');
 
 const app = express();
 
+// The API runs behind a single trusted hosting proxy in production.
+if (!env.isDev) app.set('trust proxy', 1);
+
 // ── CORS allowlist ──────────────────────────────────────────
 const rawOrigins =
   process.env.FRONTEND_URLS ||
@@ -20,27 +23,27 @@ const rawOrigins =
 
 const ALLOWED_ORIGINS = rawOrigins
   .split(',')
-  .map((s) => s.trim())
+  .map((origin) => origin.trim())
   .filter(Boolean);
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
-    origin: (origin, cb) => {
-      if (!origin) return cb(null, true);
-      if (ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
       logger.warn('CORS blocked: ' + origin);
-      cb(new Error('Not allowed by CORS: ' + origin));
+      callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
   })
 );
 app.use(compression());
 app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 app.use(
   morgan(env.isDev ? 'dev' : 'combined', {
-    stream: { write: (m) => logger.info(m.trim()) },
+    stream: { write: (message) => logger.info(message.trim()) },
   })
 );
 app.use('/uploads', express.static(path.join(process.cwd(), env.uploads.dir)));
@@ -50,7 +53,6 @@ app.get('/health', (req, res) =>
   res.json({
     status: 'ok',
     service: 'bravevest-api',
-    env: env.nodeEnv,
     time: new Date().toISOString(),
   })
 );
@@ -78,22 +80,15 @@ app.use('/api/admin/promotions', require('./modules/admin/promotions.routes'));
 
 app.use('/api/funding', require('./modules/funding/commitment.routes'));
 app.use('/api/funding', require('./modules/funding/funding.routes'));
-
 app.use('/api/contact', require('./modules/contact/contact.routes'));
-
 app.use('/api/wallet', require('./modules/wallet/wallet.routes'));
 app.use('/api/investor/year-in-review', require('./modules/investor/yearInReview.routes'));
 app.use('/api/notifications', require('./modules/notifications/notifications.routes'));
-
 app.use('/api/currency', require('./modules/currency/currency.routes'));
-
 app.use('/api/funding', require('./modules/funding/notes.routes'));
-
-// ── Chat (must be above notFound) ──────────────────────────
 app.use('/api/chat', require('./modules/chat/chat.routes'));
-
-// ── 404 + error handlers (must be last) ────────────────────
 app.use('/api/stories', require('./modules/stories/stories.routes'));
+
 app.use(notFound);
 app.use(errorHandler);
 
